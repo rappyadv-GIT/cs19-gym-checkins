@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dashboard · IronPulse Gym</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/app.css" />
+  <script src="/js/app.js"></script>
+  <script src="/vendor/chart-4.4.1.umd.min.js"></script>
+</head>
+<body class="min-h-screen bg-slate-100 font-sans text-slate-800">
+  <div id="nav"></div>
+  <main class="mx-auto max-w-6xl px-4 py-6 space-y-6">
+    <div class="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h1 class="text-2xl font-bold text-slate-900">Dashboard</h1>
+        <p id="todayLabel" class="text-sm text-slate-500"></p>
+      </div>
+      <a href="/checkin" class="rounded-lg bg-orange-500 px-4 py-2 font-semibold text-white shadow hover:bg-orange-600">Open check-in desk</a>
+    </div>
+
+    <section id="cards" class="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6"></section>
+
+    <section class="grid gap-6 lg:grid-cols-3">
+      <div class="rounded-2xl bg-white p-5 shadow-sm lg:col-span-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="font-semibold text-slate-900">Peak hours</h2>
+            <p id="peakInfo" class="text-sm text-slate-500"></p>
+          </div>
+          <select id="daysSelect" class="rounded-lg border border-slate-300 px-2 py-1 text-sm">
+            <option value="7">Last 7 days</option>
+            <option value="30" selected>Last 30 days</option>
+            <option value="90">Last 90 days</option>
+          </select>
+        </div>
+        <div class="relative mt-4 h-72"><canvas id="peakChart"></canvas></div>
+      </div>
+
+      <div class="rounded-2xl bg-white p-5 shadow-sm">
+        <h2 class="font-semibold text-slate-900">Membership alerts</h2>
+        <div id="alerts" class="mt-3 space-y-4 text-sm"></div>
+      </div>
+    </section>
+
+    <section class="rounded-2xl bg-white p-5 shadow-sm">
+      <h2 class="font-semibold text-slate-900">Today's check-ins</h2>
+      <div id="todayList" class="mt-3 overflow-x-auto"></div>
+    </section>
+  </main>
+
+<script>
+(async function () {
+  const { api, escapeHtml, peso, formatDate, formatTime, statusBadge } = Gym;
+  Gym.renderNav('dashboard');
+  if (!(await Gym.requireLogin())) return;
+  Gym.renderNav('dashboard');
+
+  let chart;
+
+  function card(label, value, cls, href) {
+    return `<a href="${href || '#'}" class="block rounded-2xl bg-white p-4 shadow-sm hover:shadow">
+      <p class="text-xs font-medium uppercase tracking-wide text-slate-500">${label}</p>
+      <p class="mt-1 text-2xl font-bold ${cls || 'text-slate-900'}">${value}</p></a>`;
+  }
+
+  async function loadSummary() {
+    const { data: s } = await api('/api/stats/summary');
+    document.getElementById('todayLabel').textContent = `Today is ${formatDate(s.today)}`;
+    let html = card('Members', s.totalMembers, '', '/members')
+      + card('Active', s.active, 'text-emerald-600', '/members?status=active')
+      + card('Expiring soon', s.expiring, 'text-amber-600', '/members?status=expiring')
+      + card('Expired', s.expired, 'text-rose-600', '/members?status=expired')
+      + card('Check-ins today', s.checkinsToday, 'text-sky-600', '/checkin');
+    if (s.revenueThisMonth !== undefined) html += card('Revenue this month', peso(s.revenueThisMonth), 'text-slate-900 text-xl', '/payments');
+    else html += card('No plan yet', s.none, 'text-slate-500', '/members?status=none');
+    document.getElementById('cards').innerHTML = html;
+  }
+
+  async function loadAlerts() {
+    const { data } = await api('/api/stats/alerts');
+    const row = (m, note) => `<li class="flex items-center justify-between gap-2 py-1.5">
+        <span><span class="font-medium">${escapeHtml(m.full_name)}</span>
+        <span class="text-slate-400">${escapeHtml(m.member_code)}</span></span>
+        <span class="text-right text-xs text-slate-500">${note}</span></li>`;
+    const expiring = data.expiring.length
+      ? `<ul class="divide-y">${data.expiring.map((m) => row(m, m.days_left === 0 ? 'ends today' : `ends ${formatDate(m.expiry_date)}`)).join('')}</ul>`
+      : '<p class="text-slate-400">Nobody is expiring in the next 3 days.</p>';
+    const expired = data.expired.length
+      ? `<ul class="divide-y">${data.expired.slice(0, 8).map((m) => row(m, `expired ${formatDate(m.expiry_date)}`)).join('')}</ul>
+         ${data.expired.length > 8 ? `<a class="text-orange-600 text-xs" href="/members?status=expired">See all ${data.expired.length}</a>` : ''}`
+      : '<p class="text-slate-400">No expired members.</p>';
+    document.getElementById('alerts').innerHTML = `
+      <div><h3 class="mb-1 font-semibold text-amber-700">⚠️ Expiring soon (${data.expiring.length})</h3>${expiring}</div>
+      <div><h3 class="mb-1 font-semibold text-rose-700">⛔ Expired (${data.expired.length})</h3>${expired}</div>`;
+  }
+
+  async function loadPeak() {
+    const days = document.getElementById('daysSelect').value;
+    const { data } = await api(`/api/stats/peak-hours?days=${days}`);
+    document.getElementById('peakInfo').textContent = data.peakLabel
+      ? `Busiest: ${data.peakLabel} · average check-ins per day by hour`
+      : 'No check-ins yet in this period';
+    // Only show gym hours that have any traffic (plus neighbours) to keep the chart readable
+    const used = data.totals.map((n, h) => (n > 0 || data.today[h] > 0 ? h : null)).filter((h) => h !== null);
+    const first = used.length ? Math.max(0, Math.min(...used) - 1) : 5;
+    const last = used.length ? Math.min(23, Math.max(...used) + 1) : 22;
+    const slice = (arr) => arr.slice(first, last + 1);
+    const colors = slice(data.totals).map((_, i) => (first + i === data.peakHour ? '#f97316' : '#fdba74'));
+
+    const cfg = {
+      data: {
+        labels: slice(data.labels),
+        datasets: [
+          { type: 'bar', label: `Average (last ${data.days} days)`, data: slice(data.averages), backgroundColor: colors, borderRadius: 4, order: 2 },
+          { type: 'line', label: 'Today', data: slice(data.today), borderColor: '#0f172a', backgroundColor: '#0f172a', cubicInterpolationMode: 'monotone', pointRadius: 3, order: 1 },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        scales: { y: { beginAtZero: true, ticks: { precision: 0 }, title: { display: true, text: 'Check-ins' } }, x: { grid: { display: false } } },
+        plugins: { legend: { position: 'bottom' } },
+      },
+    };
+    if (chart) chart.destroy();
+    chart = new Chart(document.getElementById('peakChart'), cfg);
+  }
+
+  async function loadToday() {
+    const { data } = await api('/api/checkins');
+    const el = document.getElementById('todayList');
+    if (!data.checkins.length) { el.innerHTML = '<p class="text-sm text-slate-400">No check-ins yet today.</p>'; return; }
+    el.innerHTML = `<table class="min-w-full text-sm">
+      <thead class="text-left text-xs uppercase text-slate-500"><tr><th class="py-2 pr-4">Time</th><th class="pr-4">Member</th><th class="pr-4">ID</th><th>Method</th></tr></thead>
+      <tbody class="divide-y">${data.checkins.map((c) => `<tr>
+        <td class="py-2 pr-4">${formatTime(c.checked_in_at)}</td>
+        <td class="pr-4 font-medium">${escapeHtml(c.full_name)}</td>
+        <td class="pr-4 text-slate-500">${escapeHtml(c.member_code)}</td>
+        <td class="uppercase text-xs">${escapeHtml(c.method)}</td></tr>`).join('')}</tbody></table>`;
+  }
+
+  document.getElementById('daysSelect').addEventListener('change', loadPeak);
+  try {
+    await Promise.all([loadSummary(), loadAlerts(), loadPeak(), loadToday()]);
+  } catch (err) {
+    if (err.status !== 401) Gym.toast(err.message, 'error');
+  }
+}());
+</script>
+</body>
+</html>

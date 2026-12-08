@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Payments · IronPulse Gym</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/app.css" />
+  <script src="/js/app.js"></script>
+</head>
+<body class="min-h-screen bg-slate-100 font-sans text-slate-800">
+  <div id="nav"></div>
+  <main class="mx-auto max-w-6xl px-4 py-6">
+    <h1 class="text-2xl font-bold text-slate-900">Payment records</h1>
+    <form id="filter" class="mt-4 flex flex-wrap items-end gap-3">
+      <label class="text-sm font-medium">From<input name="from" type="date" class="mt-1 block rounded-lg border border-slate-300 px-3 py-2" /></label>
+      <label class="text-sm font-medium">To<input name="to" type="date" class="mt-1 block rounded-lg border border-slate-300 px-3 py-2" /></label>
+      <button class="rounded-lg bg-slate-900 px-4 py-2 font-semibold text-white">Show</button>
+    </form>
+    <section id="totals" class="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4"></section>
+    <div class="mt-4 overflow-x-auto rounded-2xl bg-white shadow-sm">
+      <table class="min-w-full text-sm">
+        <thead class="bg-slate-50 text-left text-xs uppercase text-slate-500">
+          <tr><th class="px-4 py-3">Paid</th><th class="px-4">Member</th><th class="px-4">Plan</th><th class="px-4">Coverage</th><th class="px-4">Method</th><th class="px-4 text-right">Amount</th></tr>
+        </thead>
+        <tbody id="rows" class="divide-y"></tbody>
+      </table>
+    </div>
+  </main>
+<script>
+(async function () {
+  const { api, escapeHtml, peso, formatDate, formatDateTime, planName } = Gym;
+  Gym.renderNav('payments');
+  if (!(await Gym.requireLogin())) return;
+  Gym.renderNav('payments');
+  const form = document.getElementById('filter');
+
+  async function load() {
+    const q = new URLSearchParams();
+    if (form.from.value) q.set('from', form.from.value);
+    if (form.to.value) q.set('to', form.to.value);
+    try {
+      const { data } = await api(`/api/payments?${q}`);
+      form.from.value = data.from;
+      form.to.value = data.to;
+      const tile = (label, value) => `<div class="rounded-2xl bg-white p-4 shadow-sm"><p class="text-xs uppercase text-slate-500">${label}</p><p class="mt-1 text-xl font-bold">${value}</p></div>`;
+      document.getElementById('totals').innerHTML = tile('Total collected', peso(data.total))
+        + tile('Payments', data.count)
+        + ['daily', 'monthly', 'annual'].map((p) => tile(`${planName(p)} plans`, peso(data.byPlan[p] || 0))).join('');
+      document.getElementById('rows').innerHTML = data.payments.map((p) => `<tr>
+        <td class="px-4 py-2.5 whitespace-nowrap">${formatDateTime(p.paid_at)}</td>
+        <td class="px-4"><span class="font-medium">${escapeHtml(p.full_name)}</span> <span class="text-xs text-slate-400">${escapeHtml(p.member_code)}</span></td>
+        <td class="px-4">${planName(p.plan)}</td>
+        <td class="px-4 whitespace-nowrap">${formatDate(p.start_date)} → ${formatDate(p.expiry_date)}</td>
+        <td class="px-4 capitalize">${escapeHtml(p.method)}</td>
+        <td class="px-4 text-right font-semibold">${peso(p.amount)}</td></tr>`).join('')
+        || '<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400">No payments in this period.</td></tr>';
+    } catch (err) {
+      if (err.status === 403) document.querySelector('main').innerHTML = '<p class="rounded-xl bg-white p-6 shadow-sm">Only the gym owner can view payment records.</p>';
+      else if (err.status !== 401) Gym.toast(err.message, 'error');
+    }
+  }
+  form.addEventListener('submit', (e) => { e.preventDefault(); load(); });
+  load();
+}());
+</script>
+</body>
+</html>

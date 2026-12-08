@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Members · IronPulse Gym</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/app.css" />
+  <script src="/js/app.js"></script>
+</head>
+<body class="min-h-screen bg-slate-100 font-sans text-slate-800">
+  <div id="nav"></div>
+  <main class="mx-auto max-w-6xl px-4 py-6">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <h1 class="text-2xl font-bold text-slate-900">Members</h1>
+      <button id="newBtn" class="rounded-lg bg-orange-500 px-4 py-2 font-semibold text-white shadow hover:bg-orange-600">+ Register member</button>
+    </div>
+
+    <div class="mt-4 flex flex-wrap gap-2">
+      <input id="search" type="search" placeholder="Search name, ID or phone"
+        class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 focus:border-orange-500 focus:outline-none focus:ring-2 focus:ring-orange-200" />
+      <select id="statusFilter" class="rounded-lg border border-slate-300 px-3 py-2">
+        <option value="">All statuses</option>
+        <option value="active">Active</option>
+        <option value="expiring">Expiring soon</option>
+        <option value="expired">Expired</option>
+        <option value="none">No plan</option>
+      </select>
+    </div>
+
+    <div class="mt-4 overflow-x-auto rounded-2xl bg-white shadow-sm">
+      <table class="min-w-full text-sm">
+        <thead class="bg-slate-50 text-left text-xs uppercase text-slate-500">
+          <tr><th class="px-4 py-3">ID</th><th class="px-4">Name</th><th class="px-4">Plan</th><th class="px-4">Valid until</th>
+          <th class="px-4">Status</th><th class="px-4">Last visit</th><th class="px-4 text-right">Actions</th></tr>
+        </thead>
+        <tbody id="rows" class="divide-y"></tbody>
+      </table>
+    </div>
+    <p id="count" class="mt-2 text-xs text-slate-500"></p>
+  </main>
+
+  <!-- Modal (register / renew / details / edit) -->
+  <div id="modal" class="fixed inset-0 z-30 hidden items-start justify-center overflow-y-auto bg-slate-900/60 p-4 sm:items-center">
+    <div class="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+      <div class="flex items-start justify-between gap-4">
+        <h2 id="modalTitle" class="text-xl font-bold text-slate-900"></h2>
+        <button id="modalClose" class="text-2xl leading-none text-slate-400 hover:text-slate-700" aria-label="Close">&times;</button>
+      </div>
+      <div id="modalBody" class="mt-4"></div>
+    </div>
+  </div>
+
+<script>
+(async function () {
+  const { api, escapeHtml, peso, formatDate, formatDateTime, statusBadge, planName, toast, Auth } = Gym;
+  Gym.renderNav('members');
+  if (!(await Gym.requireLogin())) return;
+  Gym.renderNav('members');
+
+  const params = new URLSearchParams(location.search);
+  const searchEl = document.getElementById('search');
+  const statusEl = document.getElementById('statusFilter');
+  statusEl.value = params.get('status') || '';
+
+  const { data: { plans } } = await api('/api/plans');
+  const planOptions = plans.map((p) => `<option value="${p.code}" data-price="${p.price}">${p.name} – ${peso(p.price)}</option>`).join('');
+  const methodOptions = ['cash', 'gcash', 'card', 'bank'].map((m) => `<option value="${m}">${m === 'gcash' ? 'GCash' : m[0].toUpperCase() + m.slice(1)}</option>`).join('');
+  const input = 'w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-orange-500 focus:outline-none focus:ring-2 focus:ring-orange-200';
+
+  const modal = document.getElementById('modal');
+  function openModal(title, html) {
+    document.getElementById('modalTitle').textContent = title;
+    document.getElementById('modalBody').innerHTML = html;
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+  }
+  function closeModal() { modal.classList.add('hidden'); modal.classList.remove('flex'); }
+  document.getElementById('modalClose').addEventListener('click', closeModal);
+  modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+
+  function paymentFields(required) {
+    return `
+      <div class="grid gap-3 sm:grid-cols-3">
+        <label class="block sm:col-span-3 text-sm font-medium">Plan
+          <select name="plan" class="${input} mt-1">${required ? '' : '<option value="">No payment yet</option>'}${planOptions}</select></label>
+        <label class="block sm:col-span-2 text-sm font-medium">Amount paid (₱)
+          <input name="amount" type="number" min="0" step="0.01" class="${input} mt-1" /></label>
+        <label class="block text-sm font-medium">Method
+          <select name="method" class="${input} mt-1">${methodOptions}</select></label>
+      </div>`;
+  }
+
+  function wirePrice(form) {
+    const sync = () => {
+      const opt = form.plan.selectedOptions[0];
+      form.amount.value = opt && opt.dataset.price ? opt.dataset.price : '';
+      form.amount.disabled = !form.plan.value;
+      form.method.disabled = !form.plan.value;
+    };
+    form.plan.addEventListener('change', sync);
+    sync();
+  }
+
+  function formBody(form) {
+    const body = {};
+    new FormData(form).forEach((v, k) => { if (String(v).trim() !== '') body[k] = String(v).trim(); });
+    return body;
+  }
+
+  async function submitForm(form, path, method, success) {
+    const btn = form.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try {
+      const { data } = await api(path, { method, body: formBody(form) });
+      closeModal();
+      success(data);
+      load();
+    } catch (err) {
+      const box = form.querySelector('.error');
+      box.textContent = err.message;
+      box.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  const memberFieldsHtml = (m = {}) => `
+    <label class="block text-sm font-medium">Full name
+      <input name="full_name" required maxlength="100" value="${escapeHtml(m.full_name)}" class="${input} mt-1" /></label>
+    <div class="grid gap-3 sm:grid-cols-2">
+      <label class="block text-sm font-medium">Phone
+        <input name="phone" maxlength="20" placeholder="09171234567" value="${escapeHtml(m.phone)}" class="${input} mt-1" /></label>
+      <label class="block text-sm font-medium">Email
+        <input name="email" type="email" maxlength="100" value="${escapeHtml(m.email)}" class="${input} mt-1" /></label>
+    </div>`;
+
+  const submitRow = (label) => `<p class="error hidden rounded-lg bg-rose-50 p-2 text-sm text-rose-700"></p>
+    <button type="submit" class="w-full rounded-lg bg-orange-500 py-2.5 font-semibold text-white hover:bg-orange-600 disabled:opacity-50">${label}</button>`;
+
+  function openRegister() {
+    openModal('Register member', `<form class="space-y-3">${memberFieldsHtml()}
+      <hr class="my-2" /><p class="text-sm font-semibold">First payment</p>${paymentFields(false)}${submitRow('Register')}</form>`);
+    const form = modal.querySelector('form');
+    form.plan.value = 'monthly';
+    wirePrice(form);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitForm(form, '/api/members', 'POST', (d) => {
+        toast(`${d.member.full_name} registered as ${d.member.member_code}`, 'success');
+        showCardLink(d.member);
+      });
+    });
+  }
+
+  function showCardLink(m) {
+    openModal('Member registered', `
+      <div class="text-center">
+        <img src="/api/card/${encodeURIComponent(m.member_code)}/qr.png" alt="QR code" class="mx-auto h-48 w-48" />
+        <p class="mt-2 text-lg font-bold">${escapeHtml(m.full_name)}</p>
+        <p class="text-slate-500">${escapeHtml(m.member_code)} · ${planName(m.current_plan)} · valid until ${formatDate(m.expiry_date)}</p>
+        <a href="/card?code=${encodeURIComponent(m.member_code)}" target="_blank" class="mt-4 inline-block rounded-lg bg-slate-900 px-4 py-2 font-semibold text-white">Open printable member card</a>
+      </div>`);
+  }
+
+  async function openRenew(id) {
+    const { data } = await api(`/api/members/${id}`);
+    const m = data.member;
+    openModal(`Renew · ${m.full_name}`, `<form class="space-y-3">
+      <p class="text-sm">Current status: ${statusBadge(m.status, m.days_left)} · valid until <b>${formatDate(m.expiry_date)}</b></p>
+      <p class="text-xs text-slate-500">If the member is still active, the new plan starts the day after the current expiry, so no days are lost.</p>
+      ${paymentFields(true)}${submitRow('Record payment')}</form>`);
+    const form = modal.querySelector('form');
+    form.plan.value = m.current_plan || 'monthly';
+    wirePrice(form);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitForm(form, `/api/members/${id}/payments`, 'POST', (d) => {
+        toast(`Paid. ${d.member.full_name} is now valid until ${formatDate(d.member.expiry_date)}`, 'success');
+      });
+    });
+  }
+
+  async function openEdit(id) {
+    const { data } = await api(`/api/members/${id}`);
+    openModal(`Edit · ${data.member.member_code}`, `<form class="space-y-3">${memberFieldsHtml(data.member)}${submitRow('Save changes')}</form>`);
+    const form = modal.querySelector('form');
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitForm(form, `/api/members/${id}`, 'PUT', () => toast('Saved', 'success'));
+    });
+  }
+
+  async function openDetails(id) {
+    const { data } = await api(`/api/members/${id}`);
+    const m = data.member;
+    openModal(m.full_name, `
+      <div class="flex gap-4">
+        <img src="/api/card/${encodeURIComponent(m.member_code)}/qr.png" alt="QR" class="h-28 w-28 rounded border" />
+        <div class="text-sm space-y-1">
+          <p><b>${escapeHtml(m.member_code)}</b> ${statusBadge(m.status, m.days_left)}</p>
+          <p>Plan: ${planName(m.current_plan)} · valid until ${formatDate(m.expiry_date)}</p>
+          <p>Phone: ${escapeHtml(m.phone || '—')}</p>
+          <p>Email: ${escapeHtml(m.email || '—')}</p>
+          <a class="text-orange-600" target="_blank" href="/card?code=${encodeURIComponent(m.member_code)}">Member card ↗</a>
+        </div>
+      </div>
+      <h3 class="mt-5 text-sm font-semibold">Payments</h3>
+      <ul class="mt-1 divide-y text-sm">${data.payments.map((p) => `<li class="flex justify-between py-1.5">
+        <span>${planName(p.plan)} · ${formatDate(p.start_date)} → ${formatDate(p.expiry_date)}</span>
+        <span class="text-slate-500">${peso(p.amount)} ${escapeHtml(p.method)}</span></li>`).join('') || '<li class="py-1.5 text-slate-400">None</li>'}</ul>
+      <h3 class="mt-4 text-sm font-semibold">Recent check-ins</h3>
+      <ul class="mt-1 divide-y text-sm">${data.checkins.map((c) => `<li class="py-1.5">${formatDateTime(c.checked_in_at)} <span class="text-xs uppercase text-slate-400">${escapeHtml(c.method)}</span></li>`).join('') || '<li class="py-1.5 text-slate-400">None</li>'}</ul>
+      ${Auth.role === 'owner' ? `<button id="deleteBtn" class="mt-5 text-sm font-semibold text-rose-600 hover:underline">Delete member and history</button>` : ''}`);
+    const del = document.getElementById('deleteBtn');
+    if (del) {
+      del.addEventListener('click', () => {
+        del.outerHTML = `<div class="mt-5 rounded-lg bg-rose-50 p-3 text-sm">Delete ${escapeHtml(m.full_name)} and all payments and check-ins?
+          <button id="confirmDel" class="ml-2 rounded bg-rose-600 px-3 py-1 font-semibold text-white">Yes, delete</button></div>`;
+        document.getElementById('confirmDel').addEventListener('click', async () => {
+          await api(`/api/members/${id}`, { method: 'DELETE' });
+          closeModal();
+          toast('Member deleted', 'success');
+          load();
+        });
+      });
+    }
+  }
+
+  async function load() {
+    const q = new URLSearchParams();
+    if (searchEl.value.trim()) q.set('q', searchEl.value.trim());
+    if (statusEl.value) q.set('status', statusEl.value);
+    const { data } = await api(`/api/members?${q}`);
+    document.getElementById('count').textContent = `${data.count} member(s)`;
+    document.getElementById('rows').innerHTML = data.members.map((m) => `
+      <tr class="hover:bg-slate-50">
+        <td class="px-4 py-3 font-mono text-xs">${escapeHtml(m.member_code)}</td>
+        <td class="px-4"><button data-act="details" data-id="${m.id}" class="font-medium text-slate-900 hover:text-orange-600">${escapeHtml(m.full_name)}</button>
+          <div class="text-xs text-slate-400">${escapeHtml(m.phone || '')}</div></td>
+        <td class="px-4">${planName(m.current_plan)}</td>
+        <td class="px-4 whitespace-nowrap">${formatDate(m.expiry_date)}</td>
+        <td class="px-4">${statusBadge(m.status, m.days_left)}</td>
+        <td class="px-4 whitespace-nowrap text-slate-500">${formatDateTime(m.last_checkin)}</td>
+        <td class="px-4 text-right whitespace-nowrap">
+          <button data-act="renew" data-id="${m.id}" class="rounded-md bg-orange-100 px-2.5 py-1 text-xs font-semibold text-orange-700 hover:bg-orange-200">Renew</button>
+          <button data-act="edit" data-id="${m.id}" class="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-semibold hover:bg-slate-200">Edit</button>
+        </td>
+      </tr>`).join('') || '<tr><td colspan="7" class="px-4 py-6 text-center text-slate-400">No members found.</td></tr>';
+  }
+
+  document.getElementById('rows').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    const id = btn.dataset.id;
+    const actions = { renew: openRenew, edit: openEdit, details: openDetails };
+    actions[btn.dataset.act](id).catch((err) => toast(err.message, 'error'));
+  });
+
+  let timer;
+  searchEl.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 250); });
+  statusEl.addEventListener('change', load);
+  document.getElementById('newBtn').addEventListener('click', openRegister);
+
+  await load();
+  if (params.get('renew')) openRenew(params.get('renew')).catch((err) => toast(err.message, 'error'));
+}());
+</script>
+</body>
+</html>

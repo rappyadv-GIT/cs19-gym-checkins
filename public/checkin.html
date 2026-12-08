@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Check-in · IronPulse Gym</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/app.css" />
+  <script src="/js/app.js"></script>
+  <script src="/vendor/html5-qrcode-2.3.8.min.js"></script>
+</head>
+<body class="min-h-screen bg-slate-100 font-sans text-slate-800">
+  <div id="nav"></div>
+  <main class="mx-auto max-w-5xl px-4 py-6">
+    <h1 class="text-2xl font-bold text-slate-900">Front desk check-in</h1>
+    <p class="text-sm text-slate-500">Type the member ID (for example GYM-0001 or just 1) or scan the member's QR code.</p>
+
+    <div class="mt-5 grid gap-6 lg:grid-cols-2">
+      <div class="space-y-4">
+        <form id="checkinForm" class="rounded-2xl bg-white p-5 shadow-sm">
+          <label for="code" class="text-sm font-medium">Member ID</label>
+          <div class="mt-1 flex gap-2">
+            <input id="code" name="code" autocomplete="off" autofocus required
+              class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-3 text-xl font-semibold uppercase tracking-wide focus:border-orange-500 focus:outline-none focus:ring-2 focus:ring-orange-200"
+              placeholder="GYM-0001" />
+            <button class="rounded-lg bg-orange-500 px-5 font-semibold text-white hover:bg-orange-600">Check in</button>
+          </div>
+        </form>
+
+        <div class="rounded-2xl bg-white p-5 shadow-sm">
+          <div class="flex items-center justify-between">
+            <h2 class="font-semibold">Scan QR code</h2>
+            <button id="scanBtn" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700">Start camera</button>
+          </div>
+          <div id="reader" class="mt-3 overflow-hidden rounded-lg"></div>
+          <p class="mt-2 text-xs text-slate-400">The camera needs HTTPS (or localhost). A USB QR scanner that types into the Member ID box also works.</p>
+        </div>
+      </div>
+
+      <div class="space-y-4">
+        <div id="result" class="hidden rounded-2xl p-6 shadow-sm"></div>
+        <div class="rounded-2xl bg-white p-5 shadow-sm">
+          <h2 class="font-semibold">Checked in today <span id="todayCount" class="text-slate-400"></span></h2>
+          <ul id="todayList" class="mt-2 max-h-96 divide-y overflow-y-auto text-sm"></ul>
+        </div>
+      </div>
+    </div>
+  </main>
+
+<script>
+(async function () {
+  const { api, escapeHtml, formatDate, formatTime, statusBadge, planName } = Gym;
+  Gym.renderNav('checkin');
+  if (!(await Gym.requireLogin())) return;
+  Gym.renderNav('checkin');
+
+  const resultEl = document.getElementById('result');
+  const codeInput = document.getElementById('code');
+  let busy = false;
+  let lastScan = { text: '', at: 0 };
+
+  function showResult(kind, title, body, member) {
+    const styles = {
+      ok: 'bg-emerald-600 text-white',
+      warn: 'bg-amber-400 text-amber-950',
+      deny: 'bg-rose-600 text-white',
+      info: 'bg-sky-600 text-white',
+    };
+    const icons = { ok: '✅', warn: '⚠️', deny: '⛔', info: 'ℹ️' };
+    resultEl.className = `rounded-2xl p-6 shadow-sm ${styles[kind]}`;
+    resultEl.innerHTML = `
+      <p class="text-4xl">${icons[kind]}</p>
+      <h2 class="mt-2 text-2xl font-bold">${escapeHtml(title)}</h2>
+      ${body ? `<p class="mt-1 text-base opacity-90">${escapeHtml(body)}</p>` : ''}
+      ${member ? `<div class="mt-4 rounded-xl bg-white/15 p-3 text-sm">
+        <p class="text-lg font-semibold">${escapeHtml(member.full_name)} <span class="opacity-75">${escapeHtml(member.member_code)}</span></p>
+        <p>Plan: ${planName(member.current_plan)} · Valid until: ${formatDate(member.expiry_date)}</p>
+        ${member.status === 'expired' || member.status === 'none'
+          ? `<a href="/members?renew=${member.id}" class="mt-3 inline-block rounded-lg bg-white px-3 py-1.5 font-semibold text-rose-700">Renew membership</a>` : ''}
+      </div>` : ''}`;
+  }
+
+  async function checkIn(code, method) {
+    if (busy || !code) return;
+    busy = true;
+    try {
+      const { status, data } = await api('/api/checkins', { method: 'POST', body: { code, method }, allowError: true });
+      if (status === 201) {
+        if (data.warning) showResult('warn', `Welcome, ${data.member.full_name.split(' ')[0]}!`, data.warning, data.member);
+        else showResult('ok', `Welcome, ${data.member.full_name.split(' ')[0]}!`, `Checked in at ${formatTime(data.checkin.checked_in_at)}.`, data.member);
+      } else if (status === 200 && data.duplicate) {
+        showResult('info', 'Already checked in', `Checked in at ${formatTime(data.checkin.checked_in_at)}. Not counted twice.`, data.member);
+      } else if (status === 403) {
+        showResult('deny', 'Entry denied', data.alert, data.member);
+      } else if (status !== 401) {
+        showResult('deny', 'Not found', data.error || 'Something went wrong');
+      }
+      loadToday();
+    } catch (err) {
+      showResult('deny', 'Error', err.message);
+    } finally {
+      busy = false;
+      codeInput.value = '';
+      codeInput.focus();
+    }
+  }
+
+  document.getElementById('checkinForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    checkIn(codeInput.value.trim(), 'manual');
+  });
+
+  // QR scanning with the device camera
+  let scanner = null;
+  const scanBtn = document.getElementById('scanBtn');
+  scanBtn.addEventListener('click', async () => {
+    if (scanner) {
+      await scanner.stop().catch(() => {});
+      scanner.clear();
+      scanner = null;
+      scanBtn.textContent = 'Start camera';
+      return;
+    }
+    if (typeof Html5Qrcode === 'undefined') { Gym.toast('QR library failed to load', 'error'); return; }
+    scanner = new Html5Qrcode('reader');
+    try {
+      await scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 240, height: 240 } }, (text) => {
+        const now = Date.now();
+        if (text === lastScan.text && now - lastScan.at < 4000) return; // ignore repeated frames
+        lastScan = { text, at: now };
+        checkIn(text, 'qr');
+      });
+      scanBtn.textContent = 'Stop camera';
+    } catch (err) {
+      scanner = null;
+      Gym.toast(`Camera not available: ${err.message || err}`, 'error');
+    }
+  });
+
+  async function loadToday() {
+    const { data } = await api('/api/checkins');
+    document.getElementById('todayCount').textContent = `(${data.count})`;
+    document.getElementById('todayList').innerHTML = data.checkins.length
+      ? data.checkins.map((c) => `<li class="flex justify-between py-2"><span><span class="font-medium">${escapeHtml(c.full_name)}</span>
+          <span class="text-slate-400">${escapeHtml(c.member_code)}</span></span>
+          <span class="text-slate-500">${formatTime(c.checked_in_at)} · ${escapeHtml(c.method.toUpperCase())}</span></li>`).join('')
+      : '<li class="py-2 text-slate-400">Nobody yet.</li>';
+  }
+  loadToday();
+}());
+</script>
+</body>
+</html>

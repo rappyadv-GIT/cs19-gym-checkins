@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Member card · IronPulse Gym</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/app.css" />
+  <script src="/js/app.js"></script>
+  <style>@media print { .no-print { display: none } body { background: white } }</style>
+</head>
+<body class="min-h-screen bg-slate-100 font-sans text-slate-800">
+  <main class="mx-auto max-w-sm px-4 py-10">
+    <form id="lookup" class="no-print mb-6 flex gap-2">
+      <input name="code" placeholder="Your member ID, e.g. GYM-0001" class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 uppercase" />
+      <button class="rounded-lg bg-slate-900 px-4 font-semibold text-white">View</button>
+    </form>
+    <div id="card"></div>
+    <p class="no-print mt-6 text-center text-xs text-slate-500">Show this QR code at the front desk to check in.</p>
+  </main>
+<script>
+(async function () {
+  const { escapeHtml, formatDate, statusBadge, planName } = Gym;
+  const params = new URLSearchParams(location.search);
+  const form = document.getElementById('lookup');
+  const code = params.get('code');
+  form.code.value = code || '';
+  form.addEventListener('submit', (e) => { e.preventDefault(); location.search = `?code=${encodeURIComponent(form.code.value.trim())}`; });
+  if (!code) return;
+
+  const res = await fetch(`/api/card/${encodeURIComponent(code)}`);
+  const el = document.getElementById('card');
+  if (!res.ok) { el.innerHTML = '<p class="rounded-xl bg-white p-6 text-center shadow">Member not found.</p>'; return; }
+  const m = await res.json();
+  el.innerHTML = `
+    <div class="overflow-hidden rounded-3xl bg-white shadow-xl">
+      <div class="bg-slate-900 px-6 py-4 text-white">
+        <p class="text-sm opacity-75">🏋️ IronPulse Gym</p>
+        <p class="text-xl font-bold">${escapeHtml(m.full_name)}</p>
+        <p class="font-mono text-sm text-orange-300">${escapeHtml(m.member_code)}</p>
+      </div>
+      <div class="p-6 text-center">
+        <img src="/api/card/${encodeURIComponent(m.member_code)}/qr.png" alt="Member QR code" class="mx-auto h-56 w-56" />
+        <div class="mt-3">${statusBadge(m.status, m.days_left)}</div>
+        <p class="mt-2 text-sm text-slate-600">${planName(m.current_plan)} plan · valid until <b>${formatDate(m.expiry_date)}</b></p>
+      </div>
+    </div>
+    <button onclick="window.print()" class="no-print mt-4 w-full rounded-lg bg-orange-500 py-2 font-semibold text-white">Print card</button>`;
+}());
+</script>
+</body>
+</html>

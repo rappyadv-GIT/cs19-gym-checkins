@@ -1,0 +1,31 @@
+{
+  "name": "gym-checkin-system",
+  "version": "1.0.0",
+  "description": "CS-19 Gym Membership and Check-in System (ELEC3 Node.js final project)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "seed": "node scripts/seed.js",
+    "test": "jest --runInBand",
+    "build:css": "tailwindcss -i ./src/styles.css -o ./public/css/app.css --minify"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2",
+    "qrcode": "^1.5.4",
+    "sql.js": "^1.12.0"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0",
+    "supertest": "^7.0.0",
+    "tailwindcss": "^3.4.16"
+  },
+  "jest": {
+    "testEnvironment": "node"
+  },
+  "license": "MIT"
+}
